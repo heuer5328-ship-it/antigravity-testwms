@@ -1,0 +1,174 @@
+// This is your Prisma schema file.
+// Learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ----------------------------------------
+// Exceed 4000 Logic: WMS Core Schema
+// ----------------------------------------
+
+// 협력사 (Vendor) 마스터
+model Vendor {
+  id          String   @id @default(uuid())
+  code        String   @unique
+  name        String
+  contact     String?
+  phone       String?
+  address     String?  // 주소
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  items           Item[]
+  purchaseOrders  PurchaseOrder[]
+}
+
+// 품목 마스터
+model Item {
+  id            String   @id @default(uuid())
+  sku           String   @unique
+  name          String
+  description   String?
+  price         Float?
+  uom           String   @default("EA") // "EA", "BOX"
+  qtyPerBox     Int?     // BOX당 수량 (uom=BOX일 때 사용)
+  shelfLifeDays Int?     // 출고허용일 (유효기한까지 최소 잔여 일수, null=제한없음)
+  
+  vendorId    String?
+  vendor      Vendor?  @relation(fields: [vendorId], references: [id])
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  lpns            Lpn[]
+  orderLines      OrderLine[]
+  purchaseLines   PurchaseOrderLine[]
+}
+
+// 로케이션 관리 (Zone-Aisle-Rack-Level-Bin 패턴을 name 하나로 단순화)
+model Location {
+  id        String   @id @default(uuid())
+  name      String   @unique // e.g., "A-01-01", "RECV-DOCK", "SHIP-DOCK"
+  type      String   // "DOCK", "RACK", "STAGING", "EQUIPMENT"
+  zone      String?
+  status    String   @default("AVAILABLE") // "AVAILABLE", "HOLD"
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  lpns       Lpn[]
+  sourceTasks Task[]   @relation("TaskSourceLoc")
+  destTasks   Task[]   @relation("TaskDestLoc")
+}
+
+// LPN (License Plate Number) - 특정 로케이션에 놓여있는 재고 단위
+model Lpn {
+  id           String    @id @default(uuid())
+  lpnCode      String    @unique
+  itemId       String
+  item         Item      @relation(fields: [itemId], references: [id])
+  locationId   String
+  location     Location  @relation(fields: [locationId], references: [id])
+  quantity     Int
+  status       String    @default("AVAILABLE") // "AVAILABLE", "ALLOCATED", "HOLD", "SHIPPED"
+  receivedDate DateTime  @default(now())        // 입고일
+  expiryDate   DateTime?                        // 유효기간 (유통기한)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  tasks        Task[]    // 이 LPN과 연관된 작업들
+}
+
+// 작업 지시서 (Put-away, Picking 등)
+model Task {
+  id          String   @id @default(uuid())
+  taskType    String   // "PUTAWAY", "PICKING", "REPLENISH"
+  status      String   @default("PENDING") // "PENDING", "IN_PROGRESS", "COMPLETED", "CANCELED"
+  
+  lpnId       String
+  lpn         Lpn      @relation(fields: [lpnId], references: [id])
+
+  sourceLocId String
+  sourceLoc   Location @relation("TaskSourceLoc", fields: [sourceLocId], references: [id])
+  
+  destLocId   String
+  destLoc     Location @relation("TaskDestLoc", fields: [destLocId], references: [id])
+
+  quantity    Int      // 필요한 작업 수량
+  
+  orderId     String?
+  order       Order?   @relation(fields: [orderId], references: [id])
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  completedAt DateTime?
+}
+
+// 출고 주문 헤더
+model Order {
+  id          String      @id @default(uuid())
+  orderNumber String      @unique
+  customer    String
+  orderType   String      @default("NORMAL") // "NORMAL", "URGENT"
+  status      String      @default("NEW") // "NEW", "ALLOCATED", "PICKING", "PACKED", "SHIPPED"
+  orderDate      DateTime?   // 오더 등록일
+  processingDate DateTime?   // 센터 작업일
+  requestedDate  DateTime?   // 출하 요청일
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  lines       OrderLine[]
+  tasks       Task[]
+}
+
+// 출고 주문 상세
+model OrderLine {
+  id          String   @id @default(uuid())
+  orderId     String
+  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  itemId      String
+  item        Item     @relation(fields: [itemId], references: [id])
+  reqQty      Int      // 요구 수량
+  allocQty    Int      @default(0) // 할당된 수량
+  pickQty     Int      @default(0) // 피킹된 수량
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+// 입고 오더 헤더 (ASN / Purchase Order)
+model PurchaseOrder {
+  id            String              @id @default(uuid())
+  poNumber      String              @unique
+  vendorId      String
+  vendor        Vendor              @relation(fields: [vendorId], references: [id])
+  orderType     String              @default("NORMAL") // "NORMAL", "URGENT"
+  status        String              @default("DRAFT") // "DRAFT", "CONFIRMED", "RECEIVING", "CLOSED"
+  orderDate      DateTime?          // 오더 등록일
+  processingDate DateTime?          // 센터 작업일
+  expectedDate  DateTime?           // 입고 예정일 (요청일)
+  remark        String?
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+
+  lines         PurchaseOrderLine[]
+}
+
+// 입고 오더 상세
+model PurchaseOrderLine {
+  id            String        @id @default(uuid())
+  poId          String
+  po            PurchaseOrder @relation(fields: [poId], references: [id], onDelete: Cascade)
+  itemId        String
+  item          Item          @relation(fields: [itemId], references: [id])
+  orderedQty    Int           // 발주 수량
+  receivedQty   Int           @default(0) // 실제 수령 수량
+
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+}
